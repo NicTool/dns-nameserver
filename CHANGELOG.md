@@ -4,6 +4,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Unreleased
 
+### [0.12.0] - 2026-12-20
+
 - source: a zone's assigned nameservers are its apex NS set and SOA MNAME
 - FileSource serves a nameserver only its assigned zones
 - fix(powerdns-pipe): answer queries in any case
@@ -143,3 +145,4 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 [0.10.0]: https://github.com/NicTool/dns-nameserver/releases/tag/v0.10.0
 [0.10.1]: https://github.com/NicTool/dns-nameserver/releases/tag/v0.10.1
 [0.11.0]: https://github.com/NicTool/dns-nameserver/releases/tag/v0.11.0
+[0.12.0]: https://github.com/NicTool/dns-nameserver/releases/tag/v0.12.0
