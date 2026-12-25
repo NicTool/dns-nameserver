@@ -4,7 +4,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Unreleased
 
-- fix(mysql): on localhost, connect by socket, so logins work after a restart
+- fix(mysql): on localhost, connect by socket, so logins work after a restart #35
 
 ### [0.12.0] - 2026-12-20
 

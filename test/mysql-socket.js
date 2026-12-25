@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import os from 'node:os'
 import { describe, it } from 'node:test'
 
 import mysql from 'mysql2/promise'
@@ -13,6 +14,8 @@ import {
 
 const unix = { skip: process.platform === 'win32' && 'no unix sockets' }
 const local = { host: '127.0.0.1', port: 3306, user: 'nt' }
+const passwordAccount =
+  "CREATE USER 'nt'@'localhost' IDENTIFIED WITH 'caching_sha2_password' AS '$A$005$x'"
 
 describe('localSocket', unix, () => {
   it('finds a server socket for a loopback host', () => {
@@ -33,6 +36,23 @@ describe('localSocket', unix, () => {
       localSocket(local, () => false),
       undefined,
     )
+  })
+})
+
+describe('peer authentication', unix, () => {
+  const exists = () => true
+
+  it('skips the socket for the MySQL user named like this OS user', () => {
+    assert.equal(
+      localSocket({ ...local, user: os.userInfo().username }, exists),
+      undefined,
+    )
+    assert.equal(localSocket(local, exists), SOCKET_PATHS[0])
+  })
+
+  it('skips the socket when running as root', (t) => {
+    t.mock.method(process, 'getuid', () => 0)
+    assert.equal(localSocket(local, exists), undefined)
   })
 })
 
@@ -63,7 +83,7 @@ describe('trustedSocket', unix, () => {
 })
 
 describe('viaLocalSocket', unix, () => {
-  const serve = (t, { port = 3306, login = true } = {}) => {
+  const serve = (t, { port = 3306, login = true, account = passwordAccount } = {}) => {
     const opened = []
     t.mock.method(fs, 'lstatSync', (file) => ({
       isSocket: () => file === SOCKET_PATHS[0],
@@ -74,9 +94,11 @@ describe('viaLocalSocket', unix, () => {
       opened.push(cfg)
       if (!login) throw new Error('Access denied')
       return {
-        query: async () => {
+        query: async (sql) => {
           if (port instanceof Error) throw port
-          return [[{ port }]]
+          if (!/SHOW CREATE USER/.test(sql)) return [[{ port }]]
+          if (account instanceof Error) throw account
+          return [[{ 'CREATE USER for nt@localhost': account }]]
         },
         end: async () => {
           if (port instanceof Error) throw port
@@ -89,13 +111,27 @@ describe('viaLocalSocket', unix, () => {
 
   it('adds the socket when it serves the configured port', async (t) => {
     const opened = serve(t)
-    const cfg = await viaLocalSocket(local)
-    assert.equal(cfg.socketPath, SOCKET_PATHS[0])
+    assert.deepEqual(await viaLocalSocket(local), {
+      ...local,
+      socketPath: SOCKET_PATHS[0],
+    })
     assert.equal(opened[0].enableCleartextPlugin, undefined)
-    for (const plugin of ['auth_socket', 'unix_socket']) {
-      assert.throws(() => cfg.authPlugins[plugin]()(), /peer authentication/)
-      assert.throws(() => opened[0].authPlugins[plugin]()(), /peer authentication/)
+  })
+
+  it('keeps TCP for an account the socket lets in by peer credentials', async (t) => {
+    for (const account of [
+      "CREATE USER 'nt'@'localhost' IDENTIFIED WITH 'auth_socket'",
+      "CREATE USER `nt`@`localhost` IDENTIFIED VIA mysql_native_password USING 'invalid' OR unix_socket",
+    ]) {
+      serve(t, { account })
+      assert.deepEqual(await viaLocalSocket(local), local, account)
+      t.mock.restoreAll()
     }
+  })
+
+  it("keeps TCP when the account's authentication can't be read", async (t) => {
+    serve(t, { account: new Error('denied') })
+    assert.deepEqual(await viaLocalSocket(local), local)
   })
 
   it('keeps TCP when the socket is another server', async (t) => {
