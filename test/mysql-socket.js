@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
-import { describe, it } from 'node:test'
+import { afterEach, beforeEach, describe, it, mock } from 'node:test'
 
 import mysql from 'mysql2/promise'
 
@@ -14,6 +14,14 @@ import {
 
 const unix = { skip: process.platform === 'win32' && 'no unix sockets' }
 const local = { host: '127.0.0.1', port: 3306, user: 'nt' }
+
+// The rules skip the socket for root, which runs the tests in a container.
+beforeEach(() => {
+  mock.method(process, 'getuid', () => 4242)
+})
+afterEach(() => {
+  mock.restoreAll()
+})
 const passwordAccount =
   "CREATE USER 'nt'@'localhost' IDENTIFIED WITH 'caching_sha2_password' AS '$A$005$x'"
 
