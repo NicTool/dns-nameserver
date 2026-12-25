@@ -20,6 +20,12 @@ export {
 export { default as Source } from './lib/source/base.js'
 export { default as FileSource } from './lib/source/file.js'
 export { default as MysqlSource } from './lib/source/mysql.js'
+export {
+  viaLocalSocket,
+  localSocket,
+  trustedSocket,
+  SOCKET_PATHS,
+} from './lib/mysql-socket.js'
 
 export { default as Publisher } from './lib/publisher/base.js'
 export { default as MemoryPublisher } from './lib/publisher/memory.js'

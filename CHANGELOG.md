@@ -4,6 +4,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Unreleased
 
+- fix(mysql): on localhost, connect by socket, so logins work after a restart
+
 ### [0.12.0] - 2026-12-20
 
 - source: a zone's assigned nameservers are its apex NS set and SOA MNAME
