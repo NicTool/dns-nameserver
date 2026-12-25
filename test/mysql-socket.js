@@ -91,11 +91,13 @@ describe('viaLocalSocket', unix, () => {
 
   it('adds the socket when it serves the configured port', async (t) => {
     const opened = serve(t)
-    assert.deepEqual(await viaLocalSocket(local), {
-      ...local,
-      socketPath: SOCKET_PATHS[0],
-    })
+    const cfg = await viaLocalSocket(local)
+    assert.equal(cfg.socketPath, SOCKET_PATHS[0])
     assert.equal(opened[0].enableCleartextPlugin, undefined)
+    for (const plugin of ['auth_socket', 'unix_socket']) {
+      assert.throws(() => cfg.authPlugins[plugin]()(), /peer authentication/)
+      assert.throws(() => opened[0].authPlugins[plugin]()(), /peer authentication/)
+    }
   })
 
   it('keeps TCP when the socket is another server', async (t) => {
