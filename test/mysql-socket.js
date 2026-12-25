@@ -43,18 +43,15 @@ describe('trustedSocket', unix, () => {
   }
   const stranger = process.getuid() + 1
 
-  it("refuses a stranger's socket in a world-writable directory", (t) => {
-    stat(t, { uid: stranger, dirMode: 0o41777 })
-    assert.equal(trustedSocket('/tmp/mysql.sock'), false)
+  it('refuses any socket in a world-writable directory', (t) => {
+    for (const uid of [0, process.getuid(), stranger]) {
+      stat(t, { uid, dirMode: 0o41777 })
+      assert.equal(trustedSocket('/tmp/mysql.sock'), false, `uid ${uid}`)
+      t.mock.restoreAll()
+    }
   })
 
-  it('trusts a socket of root or of this user, or in a closed directory', (t) => {
-    stat(t, { uid: process.getuid(), dirMode: 0o41777 })
-    assert.equal(trustedSocket('/tmp/mysql.sock'), true)
-    t.mock.restoreAll()
-    stat(t, { uid: 0, dirMode: 0o41777 })
-    assert.equal(trustedSocket('/tmp/mysql.sock'), true)
-    t.mock.restoreAll()
+  it('trusts a socket in a directory others cannot write to', (t) => {
     stat(t, { uid: stranger, dirMode: 0o40755 })
     assert.equal(trustedSocket('/run/mysqld/mysqld.sock'), true)
   })
@@ -72,6 +69,7 @@ describe('viaLocalSocket', unix, () => {
       isSocket: () => file === SOCKET_PATHS[0],
       uid: 0,
     }))
+    t.mock.method(fs, 'statSync', () => ({ mode: 0o40755 }))
     t.mock.method(mysql, 'createConnection', async (cfg) => {
       opened.push(cfg)
       if (!login) throw new Error('Access denied')
