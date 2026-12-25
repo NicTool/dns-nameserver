@@ -6,10 +6,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### [0.12.1] - 2026-12-25
 
-#### Fixed
-
-- pass serverPublicKey to mysql2 (#36)
-
 - fix(mysql): serverPublicKey lets logins work after a MySQL restart #36
 
 ### [0.12.0] - 2026-12-20
