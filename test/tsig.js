@@ -231,6 +231,30 @@ describe('verifyMessage', () => {
     assert.match(res.error, /outside the fudge|outside fudge/)
   })
 
+  it('rejects a MAC longer than the algorithm produces', () => {
+    const { mac } = signMessage({ message: request, key: KEY })
+    const header = Buffer.alloc(12)
+    header.writeUInt16BE(0x2222, 0)
+    header.writeUInt16BE(0x8000 | (4 << 11), 2)
+    const signed = signMessage({ message: header, key: KEY, requestMac: mac })
+    const at = signed.message.lastIndexOf(signed.mac)
+    const extra = Buffer.alloc(32, 0xab)
+    const forged = Buffer.concat([
+      signed.message.subarray(0, at + signed.mac.length),
+      extra,
+      signed.message.subarray(at + signed.mac.length),
+    ])
+    forged.writeUInt16BE(signed.mac.length + extra.length, at - 2)
+    let nameEnd = 12
+    while (forged[nameEnd] !== 0) nameEnd += forged[nameEnd] + 1
+    const rdlength = nameEnd + 1 + 8
+    forged.writeUInt16BE(forged.readUInt16BE(rdlength) + extra.length, rdlength)
+
+    const res = verifyMessage({ message: forged, key: KEY, requestMac: mac })
+    assert.equal(res.ok, false)
+    assert.match(res.error, /longer than the algorithm/)
+  })
+
   it('reports an unsigned message rather than passing it', () => {
     const res = verifyMessage({ message: request, key: KEY })
     assert.equal(res.ok, false)
