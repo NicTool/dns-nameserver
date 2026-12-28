@@ -20,6 +20,9 @@ const DSN =
 const ZONE = 'pipe.test'
 const ZID = 993001
 const NSID = 9931
+// Sorts first, so it is the SOA MNAME; it alone serves OTHER.
+const PRIMARY = 9930
+const OTHER = { zone: 'other.pipe-elsewhere.test', id: 993002 }
 
 let conn = null
 let skip = false
@@ -83,8 +86,20 @@ before(async () => {
     [NSID],
   )
   await conn.query(
-    'INSERT INTO nt_zone_nameserver (nt_zone_id, nt_nameserver_id) VALUES (?, ?)',
-    [ZID, NSID],
+    `INSERT INTO nt_zone (nt_zone_id, nt_group_id, zone, mailaddr, serial, refresh, retry,
+                          expire, minimum, ttl, deleted)
+     VALUES (?, 1, ?, 'hostmaster.other.test.', 5, 7200, 3600, 1209600, 3600, 300, 0)`,
+    [OTHER.id, OTHER.zone],
+  )
+  await conn.query(
+    `INSERT INTO nt_nameserver (nt_nameserver_id, nt_group_id, name, ttl, address,
+                                export_type_id, deleted)
+     VALUES (?, 1, 'ns0.pipe.test.', 86400, '192.0.2.52', 1, 0)`,
+    [PRIMARY],
+  )
+  await conn.query(
+    'INSERT INTO nt_zone_nameserver (nt_zone_id, nt_nameserver_id) VALUES (?, ?), (?, ?), (?, ?)',
+    [ZID, NSID, ZID, PRIMARY, OTHER.id, PRIMARY],
   )
 
   const typeId = async (name) =>
@@ -104,8 +119,19 @@ before(async () => {
   await conn.query(
     `INSERT INTO nt_zone_record (nt_zone_id, name, ttl, type_id, address, deleted)
      VALUES (?, 'mail', 300, ?, '192.0.2.25', 0),
-            (?, 'default._domainkey', 300, ?, 'v=DKIM1; k=rsa; p=MIIB', 0)`,
-    [ZID, await typeId('A'), ZID, await typeId('TXT')],
+            (?, 'default._domainkey', 300, ?, 'v=DKIM1; k=rsa; p=MIIB', 0),
+            (?, '*.pipe.test.', 300, ?, '192.0.2.99', 0),
+            (?, 'www', 300, ?, '192.0.2.8', 0)`,
+    [
+      ZID,
+      await typeId('A'),
+      ZID,
+      await typeId('TXT'),
+      ZID,
+      await typeId('A'),
+      OTHER.id,
+      await typeId('A'),
+    ],
   )
 })
 
@@ -117,10 +143,13 @@ after(async () => {
 })
 
 async function cleanup() {
-  await conn.query('DELETE FROM nt_zone_record WHERE nt_zone_id = ?', [ZID])
-  await conn.query('DELETE FROM nt_zone_nameserver WHERE nt_zone_id = ?', [ZID])
-  await conn.query('DELETE FROM nt_zone WHERE nt_zone_id = ?', [ZID])
-  await conn.query('DELETE FROM nt_nameserver WHERE nt_nameserver_id = ?', [NSID])
+  const zids = [ZID, OTHER.id]
+  await conn.query('DELETE FROM nt_zone_record WHERE nt_zone_id IN (?)', [zids])
+  await conn.query('DELETE FROM nt_zone_nameserver WHERE nt_zone_id IN (?)', [zids])
+  await conn.query('DELETE FROM nt_zone WHERE nt_zone_id IN (?)', [zids])
+  await conn.query('DELETE FROM nt_nameserver WHERE nt_nameserver_id IN (?)', [
+    [NSID, PRIMARY],
+  ])
 }
 
 describe('nt_powerdns pipe backend', () => {
@@ -187,18 +216,66 @@ describe('nt_powerdns pipe backend', () => {
     const soa = dataLines(out).find((l) => l[3] === 'SOA')
 
     assert.equal(soa[1], ZONE)
+    assert.equal(soa[6], 'ns0.pipe.test.', 'the lowest nameserver id is the MNAME')
     assert.equal(soa[8], '21', 'the zone serial')
+    assert.equal(soa[12], '3600', 'the zone minimum')
+  })
+
+  it('answers SOA, NS and AXFR only for the zones assigned to it', async (t) => {
+    if (skip) return t.skip(skip)
+
+    const out = await ask([
+      `Q	${OTHER.zone}	IN	SOA	-1	127.0.0.1`,
+      `Q	${OTHER.zone}	IN	NS	-1	127.0.0.1`,
+      `Q	${OTHER.zone}	IN	ANY	-1	127.0.0.1`,
+      `AXFR	${OTHER.id}`,
+    ])
+    assert.deepEqual(dataLines(out), [])
+  })
+
+  it('answers ANY at the apex with the SOA and NS', async (t) => {
+    if (skip) return t.skip(skip)
+
+    const types = dataLines(await ask([`Q	${ZONE}	IN	ANY	-1	127.0.0.1`])).map((l) => l[3])
+    assert.equal(types[0], 'SOA')
+    assert.equal(types.filter((type) => type === 'NS').length, 2)
+    assert.ok(types.includes('MX'))
+  })
+
+  it('answers a wildcard only when PowerDNS asks for it by name', async (t) => {
+    if (skip) return t.skip(skip)
+
+    const [www, star, absent] = await Promise.all(
+      [`www.${ZONE}`, `*.${ZONE}`, `absent.${ZONE}`].map(async (name) =>
+        dataLines(await ask([`Q	${name}	IN	A	-1	127.0.0.1`])).map((l) => l[6]),
+      ),
+    )
+    assert.deepEqual(www, ['192.0.2.7'])
+    assert.deepEqual(star, ['192.0.2.99'])
+    assert.deepEqual(absent, [])
   })
 
   it('serves a full AXFR for the zone', async (t) => {
     if (skip) return t.skip(skip)
 
-    const out = await ask([`AXFR\t${ZID}`])
-    const types = dataLines(out).map((l) => l[3])
+    const lines = dataLines(await ask([`AXFR\t${ZID}`]))
+    const types = lines.map((l) => l[3])
 
-    assert.ok(types.includes('A'))
+    assert.equal(types[0], 'SOA')
+    assert.deepEqual(
+      lines.filter((l) => l[3] === 'NS').map((l) => [l[1], l[6]]),
+      [
+        [ZONE, 'ns0.pipe.test.'],
+        [ZONE, 'ns1.pipe.test.'],
+      ],
+    )
     assert.ok(types.includes('MX'))
     assert.ok(types.includes('SRV'))
+    const owners = lines
+      .filter((l) => l[3] === 'A')
+      .map((l) => l[1])
+      .sort()
+    assert.deepEqual(owners, [`*.${ZONE}`, `mail.${ZONE}`, `www.${ZONE}`])
   })
 
   it('answers a query in mixed case, as DNS 0x20 sends it', async (t) => {

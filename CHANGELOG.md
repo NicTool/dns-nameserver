@@ -9,6 +9,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - fix(native): refuse names outside its zones; refer delegated subzones #39
 - fix(native): signed zones prove negative answers with NSEC #39
 - fix(notify): a reply with an over-long TSIG MAC no longer crashes #39
+- fix(powerdns-db): remove zones NicTool no longer publishes to it #40
+- fix(coredns-redis): remove zones NicTool no longer publishes to it #40
+- fix(nt-powerdns): answer SOA, NS and AXFR only for this nameserver's zones #40
+- fix(nt-powerdns): SOA has the lowest-id nameserver and the zone minimum #40
+- fix(nt-powerdns): AXFR names owners correctly and carries the SOA and NS #40
+- fix(nt-powerdns): leave wildcard expansion to PowerDNS #40
+- fix(dnssec): generate a missing KSK or ZSK when the other exists #40
 
 ### [0.12.1] - 2026-12-25
 
