@@ -4,6 +4,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Unreleased
 
+- fix(native): an alias answers with its CNAME and the in-zone target #39
+- fix(native): a missing name is NXDOMAIN; negative answers carry the SOA #39
+- fix(native): refuse names outside its zones; refer delegated subzones #39
+- fix(native): signed zones prove negative answers with NSEC #39
+- fix(notify): a reply with an over-long TSIG MAC no longer crashes #39
+
 ### [0.12.1] - 2026-12-25
 
 - fix(mysql): serverPublicKey lets logins work after a MySQL restart #36

@@ -3,6 +3,8 @@ import { createSocket } from 'node:dgram'
 import { createServer } from 'node:net'
 import { describe, it, before, after } from 'node:test'
 
+import { Packet } from 'dns2'
+
 import MemoryPublisher from '../lib/publisher/memory.js'
 import NativeNS from '../lib/native.js'
 import NoopTransport from '../lib/transport/noop.js'
@@ -562,9 +564,10 @@ describe('NativeNS', function () {
     assert.strictEqual(res.header.ancount, 8)
   })
 
-  it('returns NXDOMAIN for unknown zone', async () => {
+  it('refuses a name outside the zones it serves', async () => {
     const res = await udpQuery('nope.invalid', TYPE.A, { port })
-    assert.strictEqual(res.header.rcode, 3)
+    assert.strictEqual(res.header.rcode, 5)
+    assert.strictEqual(res.header.aa, 0)
   })
 })
 
@@ -621,5 +624,168 @@ describe('NativeNS with the API zone spelling', function () {
     const res = await udpQuery('api.example', TYPE.SOA, { port })
     assert.strictEqual(res.answers.length, 1)
     assert.strictEqual(res.answers[0].type, TYPE.SOA)
+  })
+})
+
+describe('NativeNS answers', function () {
+  const zone = { id: 9, zone: 'ex.test', ttl: 3600, minimum: 300, serial: 7 }
+  const rec = (type, owner, fields) => ({ zid: 9, ttl: 600, type, owner, ...fields })
+  const nsec = (owner, next) =>
+    rec('NSEC', owner, { next, types: [1], wireRdata: Buffer.from([0]) })
+  const rrsig = (owner, typeCovered) =>
+    rec('RRSIG', owner, { typeCovered, wireRdata: Buffer.from([typeCovered]) })
+  const records = [
+    rec('A', 'www', { address: '192.0.2.1' }),
+    rec('CNAME', 'alias', { cname: 'www.ex.test.' }),
+    rec('CNAME', 'out', { cname: 'www.elsewhere.example.' }),
+    rec('CNAME', 'loop1', { cname: 'loop2.ex.test.' }),
+    rec('CNAME', 'loop2', { cname: 'loop1.ex.test.' }),
+    rec('A', 'host.deep', { address: '192.0.2.2' }),
+    rec('NS', 'child', { dname: 'ns.child.ex.test.' }),
+    rec('A', 'ns.child', { address: '192.0.2.53' }),
+    rec('A', 'other.ex.test.', { address: '192.0.2.3' }),
+  ]
+  let ns
+
+  before(async () => {
+    ns = new NativeNS({
+      id: 9,
+      name: 'ns1.ex.test.',
+      listen: [],
+      source: new FakeSource(new Map()),
+      publisher: new MemoryPublisher(),
+      transport: new NoopTransport({ interval: 0 }),
+    })
+    await ns.publisher.publish(new Map([['ex.test', { zone, records }]]))
+  })
+
+  const ask = (name, type, { dnssec = false } = {}) => {
+    const query = new Packet()
+    query.header.id = 1
+    query.questions.push({
+      name,
+      type: Packet.TYPE[type] ?? type,
+      class: Packet.CLASS.IN,
+    })
+    const request = Packet.parse(query.toBuffer())
+    if (dnssec) request.additionals.push({ type: Packet.TYPE.EDNS, ttl: 0x8000 })
+    return ns.answer(request)
+  }
+  const types = (section) => section.map((r) => r.type)
+
+  it('answers an A query at an alias with the CNAME and its in-zone target', () => {
+    const res = ask('alias.ex.test', 'A')
+    assert.deepStrictEqual(types(res.answers), [Packet.TYPE.CNAME, Packet.TYPE.A])
+    assert.strictEqual(res.answers[1].name, 'www.ex.test')
+    assert.strictEqual(res.answers[1].address, '192.0.2.1')
+    assert.strictEqual(res.header.aa, 1)
+  })
+
+  it('stops at a CNAME whose target is served elsewhere', () => {
+    const res = ask('out.ex.test', 'A')
+    assert.deepStrictEqual(types(res.answers), [Packet.TYPE.CNAME])
+    assert.strictEqual(res.header.rcode, Packet.RCODE.NOERROR)
+  })
+
+  it('ends a CNAME loop', () => {
+    const res = ask('loop1.ex.test', 'A')
+    assert.ok(res.answers.length <= 9)
+    assert.ok(res.answers.every((r) => r.type === Packet.TYPE.CNAME))
+  })
+
+  it('answers NXDOMAIN with the SOA for a name that does not exist', () => {
+    const res = ask('nosuch.ex.test', 'A')
+    assert.strictEqual(res.header.rcode, Packet.RCODE.NXDOMAIN)
+    assert.strictEqual(res.header.aa, 1)
+    assert.deepStrictEqual(types(res.authorities), [Packet.TYPE.SOA])
+    assert.strictEqual(res.authorities[0].ttl, 300, 'the lesser of SOA TTL and MINIMUM')
+  })
+
+  it('answers NODATA with the SOA for a type the name lacks', () => {
+    const res = ask('www.ex.test', 'MX')
+    assert.strictEqual(res.header.rcode, Packet.RCODE.NOERROR)
+    assert.strictEqual(res.answers.length, 0)
+    assert.deepStrictEqual(types(res.authorities), [Packet.TYPE.SOA])
+  })
+
+  it('answers NODATA for an empty non-terminal', () => {
+    const res = ask('deep.ex.test', 'A')
+    assert.strictEqual(res.header.rcode, Packet.RCODE.NOERROR)
+    assert.deepStrictEqual(types(res.authorities), [Packet.TYPE.SOA])
+  })
+
+  it('reads an owner written fully qualified', () => {
+    assert.strictEqual(ask('other.ex.test', 'A').answers[0].address, '192.0.2.3')
+  })
+
+  it('refers a name below a delegation to the child, with glue', () => {
+    const res = ask('www.child.ex.test', 'A')
+    assert.strictEqual(res.header.rcode, Packet.RCODE.NOERROR)
+    assert.strictEqual(res.header.aa, 0)
+    assert.strictEqual(res.answers.length, 0)
+    assert.deepStrictEqual(types(res.authorities), [Packet.TYPE.NS])
+    assert.strictEqual(res.authorities[0].name, 'child.ex.test')
+    assert.deepStrictEqual(
+      res.additionals.map((r) => [r.name, r.address]),
+      [['ns.child.ex.test', '192.0.2.53']],
+    )
+  })
+
+  it('answers a DS query at the cut from the parent', () => {
+    const res = ask('child.ex.test', 43)
+    assert.strictEqual(res.header.aa, 1)
+    assert.deepStrictEqual(types(res.authorities), [Packet.TYPE.SOA])
+  })
+
+  describe('with DNSSEC requested', function () {
+    const signed = [
+      rec('A', 'b', { address: '192.0.2.10' }),
+      rec('A', 'd', { address: '192.0.2.11' }),
+      rrsig('@', Packet.TYPE.SOA),
+      nsec('@', 'b.signed.test'),
+      rrsig('@', 47),
+      nsec('b', 'd.signed.test'),
+      rrsig('b', 47),
+      nsec('d', 'signed.test'),
+      rrsig('d', 47),
+    ]
+    const nsecs = (res) => res.authorities.filter((r) => r.type === 47).map((r) => r.name)
+
+    before(async () => {
+      const signedZone = {
+        id: 10,
+        zone: 'signed.test',
+        ttl: 3600,
+        minimum: 300,
+        serial: 1,
+      }
+      await ns.publisher.publish(
+        new Map([
+          ['ex.test', { zone, records }],
+          ['signed.test', { zone: signedZone, records: signed }],
+        ]),
+      )
+    })
+
+    it('proves NXDOMAIN with the covering NSEC and the wildcard NSEC', () => {
+      const res = ask('c.signed.test', 'A', { dnssec: true })
+      assert.strictEqual(res.header.rcode, Packet.RCODE.NXDOMAIN)
+      assert.deepStrictEqual(nsecs(res), ['b.signed.test', 'signed.test'])
+      assert.ok(
+        res.authorities.some((r) => r.type === 46),
+        'signatures travel',
+      )
+    })
+
+    it('proves NODATA with the NSEC at the name', () => {
+      const res = ask('b.signed.test', 'MX', { dnssec: true })
+      assert.strictEqual(res.header.rcode, Packet.RCODE.NOERROR)
+      assert.deepStrictEqual(nsecs(res), ['b.signed.test'])
+    })
+
+    it('adds no proof when DNSSEC was not requested', () => {
+      const res = ask('c.signed.test', 'A')
+      assert.deepStrictEqual(types(res.authorities), [Packet.TYPE.SOA])
+    })
   })
 })
