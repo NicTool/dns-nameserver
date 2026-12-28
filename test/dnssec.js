@@ -149,6 +149,30 @@ describe('key management', () => {
     assert.deepEqual(await existingKeys(keyDir, ZONE), before)
   })
 
+  it('generates a lost KSK and keeps the ZSK', async (t) => {
+    if (!haveTools) return t.skip('dnssec-keygen not installed')
+    const keyDir = path.join(dir, 'keys')
+    await ensureKeys({ keyDir, zone: ZONE })
+
+    const flagsOf = async (file) =>
+      Number(
+        (await fs.readFile(path.join(keyDir, file), 'utf8')).match(/DNSKEY\s+(\d+)/)[1],
+      )
+    const keys = await existingKeys(keyDir, ZONE)
+    const roles = await Promise.all(keys.map(flagsOf))
+    const ksk = keys[roles.indexOf(257)]
+    const zsk = keys[roles.indexOf(256)]
+    for (const ext of ['.key', '.private']) {
+      await fs.rm(path.join(keyDir, ksk.replace(/\.key$/, ext)))
+    }
+
+    const again = await ensureKeys({ keyDir, zone: ZONE })
+    assert.equal(again.created.length, 1)
+    const now = await existingKeys(keyDir, ZONE)
+    assert.ok(now.includes(zsk))
+    assert.deepEqual((await Promise.all(now.map(flagsOf))).sort(), [256, 257])
+  })
+
   it("keeps one zone's keys out of another's", async (t) => {
     if (!haveTools) return t.skip('dnssec-keygen not installed')
     const keyDir = path.join(dir, 'keys')

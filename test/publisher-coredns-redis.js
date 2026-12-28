@@ -11,6 +11,7 @@ import { RespClient } from '../lib/resp.js'
 
 const ADDRESS = process.env.NT_REDIS_TEST || '127.0.0.1:6379'
 const PREFIX = '_nttest:'
+const INDEX = `nictool:zones:${PREFIX}`
 
 let reachable = false
 let probe
@@ -30,6 +31,7 @@ after(async () => {
   if (reachable) {
     const keys = await probe.command('KEYS', `${PREFIX}*`)
     if (Array.isArray(keys) && keys.length) await probe.command('DEL', ...keys)
+    await probe.command('DEL', INDEX)
   }
   await probe?.quit()
 })
@@ -57,6 +59,7 @@ describe('CorednsRedisPublisher', () => {
     if (!reachable) return t.skip(`no redis at ${ADDRESS}`)
     const keys = await probe.command('KEYS', `${PREFIX}*`)
     if (Array.isArray(keys) && keys.length) await probe.command('DEL', ...keys)
+    await probe.command('DEL', INDEX)
   })
 
   it('keys the hash on the zone with a trailing dot, which is how zones are found', async (t) => {
@@ -188,6 +191,31 @@ describe('CorednsRedisPublisher', () => {
       assert.equal(artifacts.recordCount, 55)
       // 55 labels + the apex document.
       assert.equal(await probe.command('HLEN', `${PREFIX}r.example.`), 56)
+    } finally {
+      await p.disconnect()
+    }
+  })
+
+  it('deletes a zone it wrote once a publish leaves it out, and only those', async (t) => {
+    if (!reachable) return t.skip('no redis')
+    const p = publisher()
+    const a = { id: 1, type: 'A', owner: '@', address: '192.0.2.1' }
+    try {
+      const both = new Map([
+        ...zoneMap([a]),
+        ['gone.example', { zone: { zone: 'gone.example', ttl: 300 }, records: [a] }],
+      ])
+      await p.publish(both)
+      await probe.command('HSET', `${PREFIX}elsewhere.example.`, '@', '{}')
+
+      const artifacts = await p.publish(zoneMap([a]))
+
+      assert.deepEqual(artifacts.removed, [`${PREFIX}gone.example.`])
+      assert.deepEqual((await probe.command('KEYS', `${PREFIX}*`)).sort(), [
+        `${PREFIX}elsewhere.example.`,
+        `${PREFIX}r.example.`,
+      ])
+      assert.deepEqual(await probe.command('SMEMBERS', INDEX), [`${PREFIX}r.example.`])
     } finally {
       await p.disconnect()
     }

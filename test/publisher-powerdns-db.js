@@ -295,4 +295,38 @@ describe('PowerdnsDbPublisher', () => {
     const [domains] = await conn.query('SELECT notified_serial FROM domains')
     assert.equal(domains[0].notified_serial, 0)
   })
+
+  it('removes a zone it wrote once a publish leaves it out, and only those', async (t) => {
+    if (skip) return t.skip(skip)
+
+    const other = zoneMap([{ owner: 'www', type: 'A', address: '192.0.2.2' }], {
+      zone: 'gone.test',
+    })
+    const both = new Map([
+      ...zoneMap([{ owner: 'www', type: 'A', address: '192.0.2.1' }]),
+      ['gone.test', other.get('pdns.test')],
+    ])
+    await publisher.publish(both)
+    await conn.query(
+      "INSERT INTO domains (name, type) VALUES ('elsewhere.test', 'NATIVE')",
+    )
+
+    const artifacts = await publisher.publish(
+      zoneMap([{ owner: 'www', type: 'A', address: '192.0.2.1' }]),
+    )
+
+    assert.deepEqual(artifacts.removed, ['gone.test'])
+    const [domains] = await conn.query('SELECT name, account FROM domains ORDER BY name')
+    assert.deepEqual(
+      domains.map((d) => [d.name, d.account]),
+      [
+        ['elsewhere.test', null],
+        ['pdns.test', 'nictool'],
+      ],
+    )
+    const [orphans] = await conn.query(
+      'SELECT COUNT(*) AS n FROM records WHERE domain_id NOT IN (SELECT id FROM domains)',
+    )
+    assert.equal(orphans[0].n, 0)
+  })
 })
