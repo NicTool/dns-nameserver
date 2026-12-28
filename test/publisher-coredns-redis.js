@@ -11,7 +11,12 @@ import { RespClient } from '../lib/resp.js'
 
 const ADDRESS = process.env.NT_REDIS_TEST || '127.0.0.1:6379'
 const PREFIX = '_nttest:'
-const INDEX = `nictool:zones:${PREFIX}`
+const clearKeys = async () => {
+  for (const pattern of [`${PREFIX}*`, `nictool:*${PREFIX}*`]) {
+    const keys = await probe.command('KEYS', pattern)
+    if (Array.isArray(keys) && keys.length) await probe.command('DEL', ...keys)
+  }
+}
 
 let reachable = false
 let probe
@@ -28,11 +33,7 @@ before(async () => {
 })
 
 after(async () => {
-  if (reachable) {
-    const keys = await probe.command('KEYS', `${PREFIX}*`)
-    if (Array.isArray(keys) && keys.length) await probe.command('DEL', ...keys)
-    await probe.command('DEL', INDEX)
-  }
+  if (reachable) await clearKeys()
   await probe?.quit()
 })
 
@@ -57,9 +58,7 @@ async function doc(label) {
 describe('CorednsRedisPublisher', () => {
   beforeEach(async (t) => {
     if (!reachable) return t.skip(`no redis at ${ADDRESS}`)
-    const keys = await probe.command('KEYS', `${PREFIX}*`)
-    if (Array.isArray(keys) && keys.length) await probe.command('DEL', ...keys)
-    await probe.command('DEL', INDEX)
+    await clearKeys()
   })
 
   it('keys the hash on the zone with a trailing dot, which is how zones are found', async (t) => {
@@ -196,26 +195,38 @@ describe('CorednsRedisPublisher', () => {
     }
   })
 
-  it('deletes a zone it wrote once a publish leaves it out, and only those', async (t) => {
+  it('deletes a zone once no nameserver publishes it, and only NicTool zones', async (t) => {
     if (!reachable) return t.skip('no redis')
     const p = publisher()
     const a = { id: 1, type: 'A', owner: '@', address: '192.0.2.1' }
+    const zones = (...names) =>
+      new Map(names.map((zone) => [zone, { zone: { zone, ttl: 300 }, records: [a] }]))
+    const zoneKeys = async () => (await probe.command('KEYS', `${PREFIX}*`)).sort()
     try {
-      const both = new Map([
-        ...zoneMap([a]),
-        ['gone.example', { zone: { zone: 'gone.example', ttl: 300 }, records: [a] }],
-      ])
-      await p.publish(both)
+      await p.publish(zones('r.example', 'shared.example', 'gone.example'), {
+        nameserverId: 1,
+      })
+      await p.publish(zones('shared.example'), { nameserverId: 2 })
       await probe.command('HSET', `${PREFIX}elsewhere.example.`, '@', '{}')
 
-      const artifacts = await p.publish(zoneMap([a]))
+      const first = await p.publish(zones('r.example'), { nameserverId: 1 })
+      assert.deepEqual(first.removed, [`${PREFIX}gone.example.`])
+      assert.deepEqual(await zoneKeys(), [
+        `${PREFIX}elsewhere.example.`,
+        `${PREFIX}r.example.`,
+        `${PREFIX}shared.example.`,
+      ])
 
-      assert.deepEqual(artifacts.removed, [`${PREFIX}gone.example.`])
-      assert.deepEqual((await probe.command('KEYS', `${PREFIX}*`)).sort(), [
+      const second = await p.publish(zones(), { nameserverId: 2 })
+      assert.deepEqual(second.removed, [`${PREFIX}shared.example.`])
+      assert.deepEqual(await zoneKeys(), [
         `${PREFIX}elsewhere.example.`,
         `${PREFIX}r.example.`,
       ])
-      assert.deepEqual(await probe.command('SMEMBERS', INDEX), [`${PREFIX}r.example.`])
+      assert.equal(
+        await probe.command('EXISTS', `nictool:claimants:${PREFIX}shared.example.`),
+        0,
+      )
     } finally {
       await p.disconnect()
     }

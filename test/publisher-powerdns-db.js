@@ -40,6 +40,14 @@ const SCHEMA = [
      PRIMARY KEY (id),
      KEY nametype_index (name, type)
    ) Engine=InnoDB CHARACTER SET 'latin1'`,
+  `CREATE TABLE IF NOT EXISTS domainmetadata (
+     id        INT AUTO_INCREMENT,
+     domain_id INT NOT NULL,
+     kind      VARCHAR(32),
+     content   TEXT,
+     PRIMARY KEY (id),
+     KEY domainmetadata_idx (domain_id, kind)
+   ) Engine=InnoDB CHARACTER SET 'latin1'`,
 ]
 
 let conn = null
@@ -91,6 +99,7 @@ after(async () => {
   await publisher?.disconnect()
   if (conn) {
     await conn.query('DROP TABLE IF EXISTS records')
+    await conn.query('DROP TABLE IF EXISTS domainmetadata')
     await conn.query('DROP TABLE IF EXISTS domains')
     await conn.end()
   }
@@ -99,6 +108,7 @@ after(async () => {
 beforeEach(async () => {
   if (skip) return
   await conn.query('DELETE FROM records')
+  await conn.query('DELETE FROM domainmetadata')
   await conn.query('DELETE FROM domains')
 })
 
@@ -296,37 +306,66 @@ describe('PowerdnsDbPublisher', () => {
     assert.equal(domains[0].notified_serial, 0)
   })
 
-  it('removes a zone it wrote once a publish leaves it out, and only those', async (t) => {
+  const zones = (...names) =>
+    new Map(
+      names.map((name) => [
+        name,
+        {
+          ...zoneMap([{ owner: 'www', type: 'A', address: '192.0.2.1' }]).get(
+            'pdns.test',
+          ),
+          zone: { ...zoneMap([]).get('pdns.test').zone, zone: name },
+        },
+      ]),
+    )
+  const domainNames = async () =>
+    (await conn.query('SELECT name FROM domains ORDER BY name'))[0].map((d) => d.name)
+
+  it('removes a zone once no nameserver publishes it, and only NicTool zones', async (t) => {
     if (skip) return t.skip(skip)
 
-    const other = zoneMap([{ owner: 'www', type: 'A', address: '192.0.2.2' }], {
-      zone: 'gone.test',
+    await publisher.publish(zones('pdns.test', 'shared.test', 'gone.test'), {
+      nameserverId: 1,
     })
-    const both = new Map([
-      ...zoneMap([{ owner: 'www', type: 'A', address: '192.0.2.1' }]),
-      ['gone.test', other.get('pdns.test')],
-    ])
-    await publisher.publish(both)
+    await publisher.publish(zones('shared.test'), { nameserverId: 2 })
     await conn.query(
       "INSERT INTO domains (name, type) VALUES ('elsewhere.test', 'NATIVE')",
     )
 
-    const artifacts = await publisher.publish(
-      zoneMap([{ owner: 'www', type: 'A', address: '192.0.2.1' }]),
+    const first = await publisher.publish(zones('pdns.test'), { nameserverId: 1 })
+    assert.deepEqual(first.removed, ['gone.test'])
+    assert.deepEqual(await domainNames(), ['elsewhere.test', 'pdns.test', 'shared.test'])
+
+    const second = await publisher.publish(zones(), { nameserverId: 2 })
+    assert.deepEqual(second.removed, ['shared.test'])
+    assert.deepEqual(await domainNames(), ['elsewhere.test', 'pdns.test'])
+
+    const [orphans] = await conn.query(
+      `SELECT (SELECT COUNT(*) FROM records WHERE domain_id NOT IN (SELECT id FROM domains))
+            + (SELECT COUNT(*) FROM domainmetadata WHERE domain_id NOT IN (SELECT id FROM domains))
+              AS n`,
+    )
+    assert.equal(Number(orphans[0].n), 0)
+  })
+
+  it('leaves a domain another account holds as it is', async (t) => {
+    if (skip) return t.skip(skip)
+
+    const [res] = await conn.query(
+      "INSERT INTO domains (name, type, account) VALUES ('pdns.test', 'NATIVE', 'other')",
+    )
+    await conn.query(
+      "INSERT INTO records (domain_id, name, type, content, ttl) VALUES (?, 'pdns.test', 'A', '198.51.100.1', 60)",
+      [res.insertId],
     )
 
-    assert.deepEqual(artifacts.removed, ['gone.test'])
-    const [domains] = await conn.query('SELECT name, account FROM domains ORDER BY name')
+    const artifacts = await publisher.publish(zones('pdns.test'), { nameserverId: 1 })
+    assert.equal(artifacts.recordCount, 0)
+    assert.match(artifacts.skipped[0].message, /account other/)
+    const [rows] = await conn.query('SELECT content FROM records')
     assert.deepEqual(
-      domains.map((d) => [d.name, d.account]),
-      [
-        ['elsewhere.test', null],
-        ['pdns.test', 'nictool'],
-      ],
+      rows.map((r) => r.content),
+      ['198.51.100.1'],
     )
-    const [orphans] = await conn.query(
-      'SELECT COUNT(*) AS n FROM records WHERE domain_id NOT IN (SELECT id FROM domains)',
-    )
-    assert.equal(orphans[0].n, 0)
   })
 })
