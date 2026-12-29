@@ -4,6 +4,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Unreleased
 
+- fix(mysql): store ssl reaches the connection; DSN errors omit the password #41
 - fix(native): an alias answers with its CNAME and the in-zone target #39
 - fix(native): a missing name is NXDOMAIN; negative answers carry the SOA #39
 - fix(native): refuse names outside its zones; refer delegated subzones #39
